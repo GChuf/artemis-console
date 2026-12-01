@@ -210,6 +210,15 @@ module.exports = (webpackEnv, args) => {
         {
           test: /\.md$/i,
           type: 'asset/source',
+        },
+        {
+          // artemis-console-plugin is built as ESM (type: module), where webpack requires
+          // fully specified imports. Its deep imports into packages without an "exports"
+          // map (e.g. @patternfly/react-icons/dist/esm/icons/*) are extensionless.
+          test: /[\\/]artemis-console-plugin[\\/]dist[\\/].*\.m?js$/,
+          resolve: {
+            fullySpecified: false,
+          },
         }
       ]
     },
@@ -222,7 +231,6 @@ module.exports = (webpackEnv, args) => {
       extensions: ['.ts', '.tsx', '.js', '.cjs', '.jsx'],
       symlinks: false,
       alias: {
-        'artemis-console-plugin': path.resolve(__dirname, '../packages/artemis-console-plugin/src'),
         '@thumbmarkjs/thumbmarkjs': path.join(__dirname, '../node_modules/@thumbmarkjs/thumbmarkjs/dist/thumbmark.esm.js'),
         'monaco-editor': false,
       },
