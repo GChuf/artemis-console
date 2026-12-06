@@ -14,6 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+const { IgnorePlugin } = require('webpack')
 const { ModuleFederationPlugin } = require('webpack').container
 const HtmlWebpackPlugin = require('html-webpack-plugin')
 const { hawtioBackend } = require('@hawtio/backend-middleware')
@@ -132,6 +133,14 @@ module.exports = (webpackEnv, args) => {
             requiredVersion: dependencies['@patternfly/react-core'],
           },
         }
+      }),
+      // Camel models (@hawtio/camel-model-v4_18, -v4_22, ...) are only used by Hawtio's Camel plugin, which
+      // Artemis Console doesn't register (see bootstrap.tsx). @hawtio/react is published as CommonJS, where
+      // lazy import() becomes require(), so without this webpack would bundle several MB of Camel models
+      // into the chunk loaded at startup.
+      // Can be removed once @hawtio/react is published as ESM and lazy import() becomes dynamic import().
+      new IgnorePlugin({
+        resourceRegExp: /^@hawtio\/camel-model-v\d+_\d+(\/.*)?$/,
       }),
       new InvestigationPlugin({})
     ],
