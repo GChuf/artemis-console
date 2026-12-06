@@ -162,3 +162,26 @@ describe("Artemis Service permission checks", () => {
   })
 
 })
+
+/**
+ * Tests for checking which overloads of an operation an MBean has
+ */
+describe("Artemis Service operation signatures", () => {
+
+  test("hasOperationSignature tells overloads apart", () => {
+    const operations = {
+      listScheduledMessagesAsJSON: { args: [], ret: "java.lang.String" },
+      browse: [
+        { args: [], ret: "[Ljavax.management.openmbean.CompositeData;" },
+        { args: [{ type: "java.lang.String" }], ret: "[Ljavax.management.openmbean.CompositeData;" }
+      ]
+    }
+    expect(artemisService.hasOperationSignature(operations, "listScheduledMessagesAsJSON()")).toBe(true)
+    expect(artemisService.hasOperationSignature(operations, "listScheduledMessagesAsJSON(java.lang.String)")).toBe(false)
+    expect(artemisService.hasOperationSignature(operations, "browse(java.lang.String)")).toBe(true)
+    expect(artemisService.hasOperationSignature(operations, "browse(int,int)")).toBe(false)
+    expect(artemisService.hasOperationSignature(operations, "listDeliveringMessagesAsJSON()")).toBe(false)
+    expect(artemisService.hasOperationSignature(undefined, "browse()")).toBe(false)
+  })
+
+})

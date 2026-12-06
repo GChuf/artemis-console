@@ -928,12 +928,38 @@ class ArtemisService {
 
     doesMethodExist = (broker: MBeanNode | undefined, queue: string, method: string): boolean => {
         if(broker) {
-            const queueMBean = broker.parent?.find(node => { 
-                return node.propertyList?.get('subcomponent') === 'queues' && node.name === queue 
+            const queueMBean = broker.parent?.find(node => {
+                return node.propertyList?.get('subcomponent') === 'queues' && node.name === queue
             })
             return queueMBean?queueMBean.hasOperations(method): false;
         }
         return false;
+    }
+
+    /**
+     * Like `doesMethodExist()`, but checks a signature such as `name(java.lang.String)`, so one overload of
+     * an operation can be told from another.
+     */
+    doesOperationExist = (broker: MBeanNode | undefined, queue: string, signature: string): boolean => {
+        const queueMBean = broker?.parent?.find(node => {
+            return node.propertyList?.get('subcomponent') === 'queues' && node.name === queue
+        })
+        return this.hasOperationSignature(queueMBean?.mbean?.op, signature);
+    }
+
+    /**
+     * Checks the operations of an MBean (as returned by Jolokia `list`, overloads are kept in an array) for
+     * the given signature.
+     */
+    hasOperationSignature = (operations: Record<string, any> | undefined, signature: string): boolean => {
+        const match = /^([^(]+)\((.*)\)$/.exec(signature);
+        if (!match || !operations || !operations[match[1]]) {
+            return false;
+        }
+        const argTypes = match[2].length > 0 ? match[2].split(',') : [];
+        const overloads: { args: { type: string }[] }[] = [operations[match[1]]].flat();
+        return overloads.some(op => op.args.length === argTypes.length
+            && op.args.every((arg, index) => arg.type === argTypes[index]));
     }
 
     doesListLockCoordinatorMethodExist = (broker: MBeanNode | undefined): boolean => {
