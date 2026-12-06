@@ -583,10 +583,20 @@ class ArtemisService {
     /**
      * Returns one page of messages of a queue. `browse()` returns only waiting messages, so messages dispatched to
      * consumers (not yet acknowledged) and scheduled messages may be added after them (without a filter only).
+     * When waiting messages are not included, `browse()` is not called and only the other messages are listed
+     * (a filter can then be used only when `canFilterMessages()` returns true for each listed status).
      * Each message gets a `status` field.
      */
     async getMessages(mBean: string, page: number, perPage: number, filter: string,
-                      includeDelivering: boolean = false, includeScheduled: boolean = false) {
+                      includeDelivering: boolean = false, includeScheduled: boolean = false,
+                      includeWaiting: boolean = true) {
+        if (!includeWaiting) {
+            const statuses = [
+                ...(includeDelivering ? [MESSAGE_STATUS_DELIVERING] : []),
+                ...(includeScheduled ? [MESSAGE_STATUS_SCHEDULED] : [])
+            ];
+            return this.getMessagesWithStatus(mBean, statuses, page, perPage, filter);
+        }
         let count: number;
         if (filter && filter.length > 0) {
             count = await jolokiaService.execute(mBean, COUNT_MESSAGES_SIG2, [filter]).catch(error => {

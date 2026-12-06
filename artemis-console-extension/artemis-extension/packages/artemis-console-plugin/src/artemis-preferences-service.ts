@@ -42,6 +42,8 @@ export type ArtemisOptions = {
   artemisBrowseBytesMessages: number
   artemisDefaultPageSize: number
   artemisMaxDiagramAddressSize: number
+  /** Whether to show messages waiting in the queue (returned by `browse()`) when browsing a queue */
+  artemisBrowseWaitingMessages: boolean
   /** Whether to show messages dispatched to consumers (not yet acknowledged) when browsing a queue */
   artemisBrowseDeliveringMessages: boolean
   /** Whether to show scheduled messages when browsing a queue */
@@ -54,6 +56,7 @@ export const ARTEMIS_PREFERENCES_DEFAULT_VALUES: ArtemisOptions = {
   artemisBrowseBytesMessages: 99,
   artemisDefaultPageSize: 10,
   artemisMaxDiagramAddressSize: 20,
+  artemisBrowseWaitingMessages: true,
   artemisBrowseDeliveringMessages: false,
   artemisBrowseScheduledMessages: false
 } as const

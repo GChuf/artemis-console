@@ -288,11 +288,13 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
   const [resendMessage, setResendMessage] = useState<Message | undefined>()
   const [showHelpModal, setShowHelpModal] = useState(false)
   const [refreshCount, setRefreshCount] = useState(0)
-  // which messages, not returned by browse(), are shown
+  // which messages are shown: waiting (returned by browse()), in delivery and scheduled
+  const [browseWaiting, setBrowseWaiting] = useState(artemisPreferencesService.loadArtemisPreferences().artemisBrowseWaitingMessages)
   const [browseDelivering, setBrowseDelivering] = useState(artemisPreferencesService.loadArtemisPreferences().artemisBrowseDeliveringMessages)
   const [browseScheduled, setBrowseScheduled] = useState(artemisPreferencesService.loadArtemisPreferences().artemisBrowseScheduledMessages)
   const [preferencesModalOpen, setPreferencesModalOpen] = useState(false)
   // values edited in the preferences modal, applied on save
+  const [editedBrowseWaiting, setEditedBrowseWaiting] = useState(browseWaiting)
   const [editedBrowseDelivering, setEditedBrowseDelivering] = useState(browseDelivering)
   const [editedBrowseScheduled, setEditedBrowseScheduled] = useState(browseScheduled)
 
@@ -317,7 +319,7 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
         if (props.onlyStatus) {
           return await artemisService.getMessagesWithStatus(queueMBean, [props.onlyStatus], page, perPage, filter)
         }
-        return await artemisService.getMessages(queueMBean, page, perPage, filter, browseDelivering, browseScheduled)
+        return await artemisService.getMessages(queueMBean, page, perPage, filter, browseDelivering, browseScheduled, browseWaiting)
       }
     }
     setPerPage(artemisPreferencesService.loadTablePageSize(columnStorage.messages))
@@ -331,7 +333,7 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
     return () => {
       apply = false
     }
-  }, [props.queue, props.onlyStatus, page, perPage, filter, selectedMessages, refreshCount, browseDelivering, browseScheduled])
+  }, [props.queue, props.onlyStatus, page, perPage, filter, selectedMessages, refreshCount, browseWaiting, browseDelivering, browseScheduled])
 
   if (!props.queue) {
     // React-component-style redirect to one level up - no need to handle the case where this message
@@ -357,6 +359,7 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
   }
 
   const openPreferencesModal = () => {
+    setEditedBrowseWaiting(browseWaiting)
     setEditedBrowseDelivering(browseDelivering)
     setEditedBrowseScheduled(browseScheduled)
     setPreferencesModalOpen(true)
@@ -364,11 +367,16 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
 
   const savePreferences = () => {
     artemisPreferencesService.saveArtemisPreferences({
+      artemisBrowseWaitingMessages: editedBrowseWaiting,
       artemisBrowseDeliveringMessages: editedBrowseDelivering,
       artemisBrowseScheduledMessages: editedBrowseScheduled
     })
+    setBrowseWaiting(editedBrowseWaiting)
     setBrowseDelivering(editedBrowseDelivering)
     setBrowseScheduled(editedBrowseScheduled)
+    // the filter may not be applicable to the new list of messages
+    setInputValue('')
+    setFilter('')
     setPage(1)
     setSelectedMessages([])
     setPreferencesModalOpen(false)
@@ -471,9 +479,13 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
   }, [selectedMessages])
 
   const doesCopyMessageMethodExist = artemisService.doesMethodExist(brokerNode, props.queue.name, "copyMessage")
-  // only browse() can filter all messages, the lists of messages in delivery and scheduled messages can be
-  // filtered only by brokers that support it
-  const canFilter = !props.onlyStatus || artemisService.canFilterMessages(brokerNode, props.queue.name, props.onlyStatus)
+  // browse() can filter waiting messages (other messages are then not shown), the lists of messages in delivery
+  // and scheduled messages can be filtered only by brokers that support it
+  const listedStatuses = props.onlyStatus ? [props.onlyStatus]
+    : browseWaiting ? []
+    : [...(browseDelivering ? [MESSAGE_STATUS_DELIVERING] : []), ...(browseScheduled ? [MESSAGE_STATUS_SCHEDULED] : [])]
+  const queueName = props.queue.name
+  const canFilter = listedStatuses.every(status => artemisService.canFilterMessages(brokerNode, queueName, status))
 
   let isDLQ
   let isExpiry
@@ -893,10 +905,14 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
              onKeyDown={closeWithEscape(setPreferencesModalOpen)}>
         <ModalHeader>
           <Title headingLevel='h2' size='lg'>Preferences</Title>
-          <Content>Messages which are not waiting in the queue, shown after the waiting messages when no filter is applied.</Content>
+          <Content>Which messages of the queue are listed. Messages in delivery and scheduled messages are listed after the waiting messages, which are the only ones listed when a filter is applied.</Content>
         </ModalHeader>
         <ModalBody>
           <Flex direction={{ default: 'column' }} spaceItems={{ default: 'spaceItemsMd' }}>
+            <FlexItem>
+              <Switch id='browse-waiting-messages' label='Show messages waiting in queue'
+                      isChecked={editedBrowseWaiting} onChange={(_event, checked) => setEditedBrowseWaiting(checked)} />
+            </FlexItem>
             <FlexItem>
               <Switch id='browse-delivering-messages' label='Show messages in delivery'
                       isChecked={editedBrowseDelivering} onChange={(_event, checked) => setEditedBrowseDelivering(checked)} />
@@ -908,7 +924,8 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
           </Flex>
         </ModalBody>
         <ModalFooter>
-          <Button key='save' variant='primary' onClick={savePreferences}>
+          <Button key='save' variant='primary' onClick={savePreferences}
+                  isDisabled={!editedBrowseWaiting && !editedBrowseDelivering && !editedBrowseScheduled}>
             Save
           </Button>
           <Button key='close' variant='link' onClick={() => setPreferencesModalOpen(false)}>
