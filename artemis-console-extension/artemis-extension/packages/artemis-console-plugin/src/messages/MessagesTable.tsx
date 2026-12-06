@@ -41,6 +41,7 @@ import {
   Flex,
   FlexItem,
   PageSection,
+  Switch,
   Tooltip
 } from '@patternfly/react-core'
 import { Thead, Tr, Th, Tbody, Td, ActionsColumn, IAction, Table, InnerScrollContainer } from '@patternfly/react-table'
@@ -232,6 +233,9 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
   //  + persistentSize: long
   //  + userID: string
   //  + protocol: string
+  //  ~ status: string (added by artemisService.getMessages(), messages in delivery and scheduled messages come from
+  //    QueueControl#listDeliveringMessagesAsJSON() and #listScheduledMessagesAsJSON() and have fewer fields,
+  //    without the body)
   //  ~ connectionID, sessionID: string (messages in delivery only, parsed from the consumer holding the message)
   //  - PropertiesText: string
   //  - StringProperties: [string]
@@ -246,6 +250,7 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
   //  - BodyPreview: [byte] (for non-text messages)
   const allColumns: TableColumn[] = useMemo(() => [
     { id: 'messageID', type: ColumnType.STRING, name: 'Message ID', visible: true, sortable: true, filterable: true, link: messageView },
+    { id: 'status', type: ColumnType.STRING, name: 'Status', visible: true, sortable: false, filterable: false },
     { id: 'type', type: ColumnType.STRING, name: 'Type', visible: true, sortable: true, filterable: true },
     { id: 'durable', type: ColumnType.STRING, name: 'Durable', visible: true, sortable: true, filterable: true },
     { id: 'priority', type: ColumnType.NUMBER, name: 'Priority', visible: true, sortable: true, filterable: true },
@@ -283,6 +288,13 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
   const [resendMessage, setResendMessage] = useState<Message | undefined>()
   const [showHelpModal, setShowHelpModal] = useState(false)
   const [refreshCount, setRefreshCount] = useState(0)
+  // which messages, not returned by browse(), are shown
+  const [browseDelivering, setBrowseDelivering] = useState(artemisPreferencesService.loadArtemisPreferences().artemisBrowseDeliveringMessages)
+  const [browseScheduled, setBrowseScheduled] = useState(artemisPreferencesService.loadArtemisPreferences().artemisBrowseScheduledMessages)
+  const [preferencesModalOpen, setPreferencesModalOpen] = useState(false)
+  // values edited in the preferences modal, applied on save
+  const [editedBrowseDelivering, setEditedBrowseDelivering] = useState(browseDelivering)
+  const [editedBrowseScheduled, setEditedBrowseScheduled] = useState(browseScheduled)
 
   const { brokerNode } = useContext(ArtemisContext)
 
@@ -305,7 +317,7 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
         if (props.onlyStatus) {
           return await artemisService.getMessagesWithStatus(queueMBean, [props.onlyStatus], page, perPage, filter)
         }
-        return await artemisService.getMessages(queueMBean, page, perPage, filter)
+        return await artemisService.getMessages(queueMBean, page, perPage, filter, browseDelivering, browseScheduled)
       }
     }
     setPerPage(artemisPreferencesService.loadTablePageSize(columnStorage.messages))
@@ -319,7 +331,7 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
     return () => {
       apply = false
     }
-  }, [props.queue, props.onlyStatus, page, perPage, filter, selectedMessages, refreshCount])
+  }, [props.queue, props.onlyStatus, page, perPage, filter, selectedMessages, refreshCount, browseDelivering, browseScheduled])
 
   if (!props.queue) {
     // React-component-style redirect to one level up - no need to handle the case where this message
@@ -342,6 +354,24 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
 
   const handleColumnsModalToggle = () => {
     setColumnsModalOpen(!columnsModalOpen)
+  }
+
+  const openPreferencesModal = () => {
+    setEditedBrowseDelivering(browseDelivering)
+    setEditedBrowseScheduled(browseScheduled)
+    setPreferencesModalOpen(true)
+  }
+
+  const savePreferences = () => {
+    artemisPreferencesService.saveArtemisPreferences({
+      artemisBrowseDeliveringMessages: editedBrowseDelivering,
+      artemisBrowseScheduledMessages: editedBrowseScheduled
+    })
+    setBrowseDelivering(editedBrowseDelivering)
+    setBrowseScheduled(editedBrowseScheduled)
+    setPage(1)
+    setSelectedMessages([])
+    setPreferencesModalOpen(false)
   }
 
   const onSearchTextChange = (newValue: string) => {
@@ -644,6 +674,9 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
           <ToolbarItem>
             <Button variant='link' onClick={handleColumnsModalToggle}>Manage Columns</Button>
           </ToolbarItem>
+          {!props.onlyStatus && <ToolbarItem>
+            <Button variant='link' onClick={openPreferencesModal}>Preferences</Button>
+          </ToolbarItem>}
         </ToolbarContent>
       </Toolbar>
 
@@ -851,6 +884,34 @@ export const MessagesTable: React.FunctionComponent<MessageTableProps> = props =
             Save
           </Button>
           <Button key="close" variant="link" onClick={handleColumnsModalToggle}>
+            Cancel
+          </Button>
+        </ModalFooter>
+      </Modal>
+
+      <Modal isOpen={preferencesModalOpen} variant='small' onClose={() => setPreferencesModalOpen(false)}
+             onKeyDown={closeWithEscape(setPreferencesModalOpen)}>
+        <ModalHeader>
+          <Title headingLevel='h2' size='lg'>Preferences</Title>
+          <Content>Messages which are not waiting in the queue, shown after the waiting messages when no filter is applied.</Content>
+        </ModalHeader>
+        <ModalBody>
+          <Flex direction={{ default: 'column' }} spaceItems={{ default: 'spaceItemsMd' }}>
+            <FlexItem>
+              <Switch id='browse-delivering-messages' label='Show messages in delivery'
+                      isChecked={editedBrowseDelivering} onChange={(_event, checked) => setEditedBrowseDelivering(checked)} />
+            </FlexItem>
+            <FlexItem>
+              <Switch id='browse-scheduled-messages' label='Show scheduled messages'
+                      isChecked={editedBrowseScheduled} onChange={(_event, checked) => setEditedBrowseScheduled(checked)} />
+            </FlexItem>
+          </Flex>
+        </ModalBody>
+        <ModalFooter>
+          <Button key='save' variant='primary' onClick={savePreferences}>
+            Save
+          </Button>
+          <Button key='close' variant='link' onClick={() => setPreferencesModalOpen(false)}>
             Cancel
           </Button>
         </ModalFooter>

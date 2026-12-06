@@ -580,7 +580,13 @@ class ArtemisService {
         return await jolokiaService.execute(await this.getBrokerObjectName(), CREATE_ADDRESS_SIG, [address, routingType])
     }
 
-    async getMessages(mBean: string, page: number, perPage: number, filter: string) {
+    /**
+     * Returns one page of messages of a queue. `browse()` returns only waiting messages, so messages dispatched to
+     * consumers (not yet acknowledged) and scheduled messages may be added after them (without a filter only).
+     * Each message gets a `status` field.
+     */
+    async getMessages(mBean: string, page: number, perPage: number, filter: string,
+                      includeDelivering: boolean = false, includeScheduled: boolean = false) {
         let count: number;
         if (filter && filter.length > 0) {
             count = await jolokiaService.execute(mBean, COUNT_MESSAGES_SIG2, [filter]).catch(error => {
@@ -596,10 +602,41 @@ class ArtemisService {
         const messages = await jolokiaService.execute(mBean, BROWSE_SIG, [page, perPage, filter]).catch(error => {
             eventService.notify({ type: "warning", message: jolokiaService.errorMessage(error) })
             return []
-        }) as string;
-        return {
-            data: messages,
+        }) as TableRow[];
+        const waitingOnly = {
+            data: messages.map(message => ({ ...message, status: MESSAGE_STATUS_WAITING })),
             count: count
+        };
+        // with a filter, the count includes only waiting messages and the filter can't be applied to
+        // delivering and scheduled messages
+        if ((filter && filter.length > 0) || (!includeDelivering && !includeScheduled)) {
+            return waitingOnly;
+        }
+
+        // without a filter, the count includes delivering and scheduled messages, which are not returned by browse().
+        // Messages of a kind which is not shown are subtracted from the count
+        const listOrCount = (include: boolean, list: () => Promise<TableRow[]>, countAttribute: string) => include
+            ? list().then(rows => ({ rows, hidden: 0 }))
+            : (jolokiaService.readAttribute(mBean, countAttribute) as Promise<number>).then(hidden => ({ rows: [] as TableRow[], hidden }));
+        const results = await Promise.all([
+            listOrCount(includeDelivering, () => this.getDeliveringMessages(mBean), "DeliveringCount"),
+            listOrCount(includeScheduled, () => this.getScheduledMessages(mBean), "ScheduledCount")
+        ]).catch(error => {
+            // for example no permission to call the operation
+            log.debug("Can't list delivering or scheduled messages", error);
+            return undefined;
+        });
+        if (!results) {
+            return waitingOnly;
+        }
+        const [delivering, scheduled] = results;
+        const visibleCount = Math.max(0, count - delivering.hidden - scheduled.hidden);
+        return {
+            data: this.mergeMessages(messages, [
+                { status: MESSAGE_STATUS_DELIVERING, messages: delivering.rows },
+                { status: MESSAGE_STATUS_SCHEDULED, messages: scheduled.rows }
+            ], visibleCount, page, perPage),
+            count: visibleCount
         };
     }
 
