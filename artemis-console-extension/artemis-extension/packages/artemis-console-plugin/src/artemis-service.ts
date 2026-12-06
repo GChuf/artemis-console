@@ -14,7 +14,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import { ActiveSort, type Filter, type FilterOperation } from './table/types'
+import { ActiveSort, type Filter, type FilterOperation, type TableRow } from './table/types'
 import { eventService, jolokiaService, MBeanNode, parseMBeanName, workspace } from '@hawtio/react'
 import { createAddressObjectName, createQueueObjectName } from './util/jmx'
 import { log } from './globals'
@@ -208,6 +208,16 @@ const CREATE_ADDRESS_SIG = "createAddress(java.lang.String,java.lang.String)"
 const COUNT_MESSAGES_SIG = "countMessages()";
 const COUNT_MESSAGES_SIG2 = "countMessages(java.lang.String)";
 const BROWSE_SIG = "browse(int,int,java.lang.String)";
+const LIST_DELIVERING_MESSAGES_SIG = "listDeliveringMessagesAsJSON()";
+const LIST_SCHEDULED_MESSAGES_SIG = "listScheduledMessagesAsJSON()";
+// not available yet on any broker version, the filter is shown only when the broker has them
+const LIST_DELIVERING_MESSAGES_FILTER_SIG = "listDeliveringMessagesAsJSON(java.lang.String)";
+const LIST_SCHEDULED_MESSAGES_FILTER_SIG = "listScheduledMessagesAsJSON(java.lang.String)";
+
+/** Values of `status` field of messages returned by `getMessages()` */
+export const MESSAGE_STATUS_WAITING = "Waiting";
+export const MESSAGE_STATUS_DELIVERING = "In delivery";
+export const MESSAGE_STATUS_SCHEDULED = "Scheduled";
 
 
 /* Signatures of JMX methods on the broker MBean to fill main tabs of <ArtemisTabs> */
@@ -591,6 +601,104 @@ class ArtemisService {
             data: messages,
             count: count
         };
+    }
+
+    /**
+     * Returns one page of a list made of waiting messages followed by other messages (delivering, scheduled).
+     * `waitingPage` is the given page of waiting messages (as returned by `browse()`) and `count` is the number of
+     * all the messages in the list. Each message gets a `status` field.
+     */
+    mergeMessages = (waitingPage: TableRow[], others: { status: string, messages: TableRow[] }[], count: number, page: number, perPage: number): TableRow[] => {
+        const otherMessages = others.flatMap(group => group.messages.map(message => ({ ...message, status: group.status })));
+        const waitingCount = Math.max(0, count - otherMessages.length);
+        const othersStart = Math.max(0, (page - 1) * perPage - waitingCount);
+        return [
+            ...waitingPage.map(message => ({ ...message, status: MESSAGE_STATUS_WAITING })),
+            ...otherMessages.slice(othersStart, othersStart + Math.max(0, perPage - waitingPage.length))
+        ];
+    }
+
+    /**
+     * Returns one page of in-delivery and/or scheduled messages of a queue (in the order of `statuses`), in the same
+     * form as `getMessages()`. A filter can be used only when `canFilterMessages()` returns true for each status.
+     */
+    async getMessagesWithStatus(mBean: string, statuses: string[], page: number, perPage: number, filter: string = "") {
+        const groups = await Promise.all(statuses.map(status => {
+            const list = status === MESSAGE_STATUS_SCHEDULED
+                ? this.getScheduledMessages(mBean, filter)
+                : this.getDeliveringMessages(mBean, filter);
+            return list.catch(error => {
+                eventService.notify({ type: "warning", message: jolokiaService.errorMessage(error) })
+                return [] as TableRow[]
+            }).then(messages => ({ status, messages }));
+        }));
+        const count = groups.reduce((sum, group) => sum + group.messages.length, 0);
+        return {
+            data: this.mergeMessages([], groups, count, page, perPage),
+            count
+        };
+    }
+
+    /**
+     * Returns true if the broker can filter in-delivery or scheduled messages of the queue.
+     */
+    canFilterMessages = (broker: MBeanNode | undefined, queue: string, status: string): boolean => {
+        const signature = status === MESSAGE_STATUS_SCHEDULED ? LIST_SCHEDULED_MESSAGES_FILTER_SIG : LIST_DELIVERING_MESSAGES_FILTER_SIG;
+        return this.doesOperationExist(broker, queue, signature);
+    }
+
+    /**
+     * Returns scheduled messages, which are not returned by `browse()`. Each row contains the fields of
+     * `org.apache.activemq.artemis.api.core.Message#toMap()` (headers and message properties, but no body).
+     */
+    async getScheduledMessages(mBean: string, filter: string = ""): Promise<TableRow[]> {
+        const json = (filter.length > 0
+            ? await jolokiaService.execute(mBean, LIST_SCHEDULED_MESSAGES_FILTER_SIG, [filter])
+            : await jolokiaService.execute(mBean, LIST_SCHEDULED_MESSAGES_SIG)) as string;
+        return json ? JSON.parse(json) as TableRow[] : [];
+    }
+
+    /**
+     * Returns messages which were dispatched to consumers but not yet acknowledged. These are not returned by
+     * `browse()`. Each row contains the fields of `org.apache.activemq.artemis.api.core.Message#toMap()` (headers
+     * and message properties, but no body) and a `consumer` field identifying the consumer holding the message.
+     */
+    async getDeliveringMessages(mBean: string, filter: string = ""): Promise<TableRow[]> {
+        const json = (filter.length > 0
+            ? await jolokiaService.execute(mBean, LIST_DELIVERING_MESSAGES_FILTER_SIG, [filter])
+            : await jolokiaService.execute(mBean, LIST_DELIVERING_MESSAGES_SIG)) as string;
+        return this.flattenDeliveringMessages(json);
+    }
+
+    /**
+     * Converts the result of `QueueControl#listDeliveringMessagesAsJSON()`, which is an array of
+     * `{consumerName, elements: [message, ...]}` objects, into a flat list of messages with a `consumer` field
+     * and `connectionID`, `sessionID` and `consumerID` fields parsed from it.
+     */
+    flattenDeliveringMessages = (json: string): TableRow[] => {
+        if (!json) {
+            return [];
+        }
+        const groups = JSON.parse(json) as { consumerName: string, elements: TableRow[] }[];
+        return groups.flatMap(group => {
+            const ids = this.parseConsumerName(group.consumerName);
+            return (group.elements ?? []).map(message => ({ ...message, ...ids, consumer: group.consumerName }));
+        });
+    }
+
+
+    /**
+     * Parses the result of `ServerConsumer#toManagementString()`, which is
+     * `ServerConsumer [id=<connectionID>:<sessionID>:<consumerID>, ...]`, or `ServerSession#toManagementString()`,
+     * which is `ServerSession [id=<connectionID>:<sessionID>]` (for messages acknowledged in a transaction which is
+     * not committed yet, but whose consumer is already closed).
+     */
+    parseConsumerName = (consumerName: string): { connectionID?: string, sessionID?: string, consumerID?: string } => {
+        const match = /^Server(?:Consumer|Session) \[id=([^:,\]]*):([^:,\]]*)(?::([^:,\]]*))?/.exec(consumerName ?? '');
+        if (!match) {
+            return {};
+        }
+        return { connectionID: match[1], sessionID: match[2], consumerID: match[3] };
     }
 
     // ---- Methods that call Jolokia to get a filtered/sorted/paged data from the Broker using dedicated JMX methods
